@@ -25,10 +25,10 @@ def setup(db):
     with db:
         db.execute("DELETE FROM room_posts WHERE created < ?",(now-7*86400000,))
         db.execute("UPDATE room_posts SET state='error',body='这次连接已中断，未重发。' "
-                   "WHERE state='waiting' AND created < ?",(now-220000,))
+                   "WHERE state='waiting' AND created < ?",(now-pl.STALE_MS,))
         db.execute("UPDATE room_posts SET state='skipped',body='未调用' WHERE state='queued' "
                    "AND created < ? AND batch NOT IN (SELECT batch FROM room_posts WHERE state='waiting')",
-                   (now-225000,))
+                   (now-pl.STALE_MS-5000,))
 
 
 def export(db):

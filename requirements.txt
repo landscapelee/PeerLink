@@ -1,2 +1,6 @@
-# Local PDF text extraction
+# PDF text, slide rasterization, image and video previews
 pypdf==6.19.0
+pypdfium2==5.13.0
+Pillow==12.3.0
+numpy>=1.26.1,<3
+opencv-python==4.10.0.84

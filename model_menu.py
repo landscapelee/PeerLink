@@ -82,6 +82,9 @@ def validate(catalog,selection):
                 effort and effort not in item['levels']) or (who=='agy' and item['levels'] and not effort):
             raise pl.Problem("该模型或思考强度不可用，请刷新列表并重新选择。")
         result[who]=dict(model=model,effort=effort)
+        # Keep the CLI choice implicit. Derive the timeout from the current catalog.
+        if not effort and item.get('default') in item['levels']:
+            result[who]['timeout_effort']=item['default']
     return result
 
 def flags(who,opt):

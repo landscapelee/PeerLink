@@ -25,7 +25,7 @@ internal sealed class PeerWindow : Form {
         bool preview = args.Length == 1 && args[0]=="--preview";
         if (!preview) {
             bool first;
-            singleton=new Mutex(true,@"Local\PeerLink_Window_1_5",out first);
+            singleton=new Mutex(true,@"Local\PeerLink_Window_1_7",out first);
             if(!first) {
                 var other=FindWindow(null,Title);
                 if(other!=IntPtr.Zero){if(IsIconic(other))ShowWindow(other,9);SetForegroundWindow(other);}
@@ -92,6 +92,7 @@ internal sealed class PeerWindow : Form {
             var env=await CoreWebView2Environment.CreateAsync(null,folder,opts);
             await view.EnsureCoreWebView2Async(env);
             var core=view.CoreWebView2;
+            view.AllowExternalDrop=true;
             core.Settings.AreDevToolsEnabled=false;
             core.Settings.AreHostObjectsAllowed=false;
             core.Settings.AreDefaultContextMenusEnabled=false;
@@ -150,6 +151,57 @@ internal sealed class PeerWindow : Form {
         bridge.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
         bridge.StandardInput.BaseStream.Flush();
     }
+    // A proposed path from the composer is inert until the person at the keyboard
+    // confirms it. Browser JSON and assistant output cannot call the scanner.
+    void ReadPath(string scope,string suggestions) {
+        if(closing || test)return;
+        try {
+            string proposed=Encoding.UTF8.GetString(Convert.FromBase64String(suggestions));
+            if(proposed.Length>12000 || proposed.IndexOf('\0')>=0)return;
+            using(var f=new Form()){
+                f.Text="PeerLink  ·  只读查看本机文件";
+                f.StartPosition=FormStartPosition.CenterParent;
+                f.FormBorderStyle=FormBorderStyle.FixedDialog;
+                f.MaximizeBox=f.MinimizeBox=f.ShowInTaskbar=false;
+                f.AutoScaleDimensions=new SizeF(96,96);
+                f.AutoScaleMode=AutoScaleMode.Dpi;
+                f.BackColor=Color.White;
+                f.Font=new Font("Microsoft YaHei UI",10F);
+                f.ClientSize=new Size(620,304);
+                var head=new Label{Text="确认要读取的文件或文件夹",Left=22,Top=20,Width=570,Height=29,Font=new Font(f.Font,FontStyle.Bold)};
+                var tip=new Label{Text="每行一条本地完整路径。只在本机预览，确认引用并发送后才会分享。",Left=22,Top=52,Width=580,Height=28};
+                var input=new TextBox{Left=23,Top=85,Width=572,Height=103,Multiline=true,ScrollBars=ScrollBars.Both,WordWrap=false,MaxLength=12000,AcceptsReturn=true};
+                input.Text=proposed.Replace("\r","").Replace("\n","\r\n");
+                var warn=new Label{Left=22,Top=198,Width=580,Height=40,ForeColor=Color.DimGray,Text="将替换当前待选资料。文件夹会包含子目录，自动过滤部分敏感文件。"};
+                var read=new Button{Text="只读预览",Left=480,Top=248,Width=115,Height=36,BackColor=Color.FromArgb(91,77,201),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+                var cancel=new Button{Text="取消",Left=380,Top=248,Width=90,Height=36,DialogResult=DialogResult.Cancel};
+                var plain=new Button{Text="仅作为文字",Visible=proposed.Length>0,Left=22,Top=248,Width=120,Height=36,DialogResult=DialogResult.Ignore};
+                f.Controls.AddRange(new Control[]{head,tip,input,warn,plain,cancel,read});
+                f.CancelButton=cancel;f.AcceptButton=read;
+                string[] approved=null;
+                read.Click+=(sender,args)=>{
+                    var paths=new System.Collections.Generic.List<string>();
+                    foreach(string line in input.Lines){
+                        string path=line.Trim().Trim('"','\'','“','”').Trim();
+                        if(path.Length==0)continue;
+                        if(!System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:[\\/][^:*?<>|\x00-\x1f""]+\z") ||
+                           System.Text.RegularExpressions.Regex.IsMatch(path,@"[\\/]\.\.([\\/]|$)") || paths.Count==80) {
+                            warn.Text="请使用完整的本机路径，例如 D:\\资料\\样例。最多 80 条，不支持网络位置或通配符。";
+                            warn.ForeColor=Color.Firebrick;return;
+                        }
+                        paths.Add(path);
+                    }
+                    if(paths.Count==0){input.Focus();return;}
+                    approved=Array.ConvertAll(paths.ToArray(),x=>Convert.ToBase64String(Encoding.UTF8.GetBytes(x)));
+                    f.DialogResult=DialogResult.OK;
+                };
+                var result=f.ShowDialog(this);
+                if(result==DialogResult.OK && approved!=null)Transmit("!read|"+scope+"|"+String.Join(",",approved));
+                else if(result==DialogResult.Ignore)Transmit("!plain|"+scope+"|");
+            }
+        }catch{if(!closing)MessageBox.Show(this,"无法处理这条路径。请用添加文件或项目文件夹。","PeerLink");}
+    }
+
     void Pick(string type,string scope) {
         if(closing || test)return;
         try {
@@ -157,7 +209,7 @@ internal sealed class PeerWindow : Form {
             if(type=="files"){
                 using(var f=new OpenFileDialog()){
                     f.Title="选择共享资料（支持多选）";
-                    f.Filter="文档、表格和演示文稿|*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.csv;*.tsv;*.md;*.tex|所有文件（包括代码）|*.*";
+                    f.Filter="文档、表格和演示文稿|*.pdf;*.docx;*.xlsx;*.pptx;*.ppt;*.txt;*.csv;*.tsv;*.md;*.tex|所有文件（包括代码、图片和视频）|*.*|图片和视频|*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.tif;*.tiff;*.mp4;*.m4v;*.mov;*.avi;*.mkv;*.webm";
                     f.FilterIndex=2; f.Multiselect=true; f.CheckFileExists=true;
                     f.RestoreDirectory=true; f.DereferenceLinks=false;
                     if(f.ShowDialog(this)!=DialogResult.OK)return;
@@ -165,22 +217,53 @@ internal sealed class PeerWindow : Form {
                 }
             }else{
                 using(var f=new FolderBrowserDialog()){
-                    f.Description="选择项目文件夹，稍后可勾选文件并预览将发送的文字";
+                    f.Description="选择项目文件夹，稍后可预览将分享的文字、幻灯片、图片与视频抽帧";
                     f.ShowNewFolderButton=false;
                     if(f.ShowDialog(this)!=DialogResult.OK)return;
                     paths=new string[]{f.SelectedPath};
                 }
             }
             if(paths.Length>80){MessageBox.Show(this,"一次最多选择 80 个文件，也可以选择文件夹。","PeerLink");return;}
-            string[] encoded=Array.ConvertAll(paths,p=>Convert.ToBase64String(Encoding.UTF8.GetBytes(p)));
-            Transmit("!pick|"+scope+"|"+String.Join(",",encoded));
+            AddFiles(scope,paths);
         }catch{if(!closing)MessageBox.Show(this,"未能读取所选路径。","PeerLink");}
+    }
+    void AddFiles(string scope,string[] paths) {
+        string[] encoded=Array.ConvertAll(paths,p=>Convert.ToBase64String(Encoding.UTF8.GetBytes(p)));
+        Transmit("!pick|"+scope+"|"+String.Join(",",encoded));
+    }
+    void Dropped(string scope,CoreWebView2WebMessageReceivedEventArgs e) {
+        // Only WebView2's native handles carry authority, never a JS path or URL.
+        if(!System.Text.RegularExpressions.Regex.IsMatch(scope,@"\A[a-f0-9]{24}\z"))return;
+        try {
+            var objects=e.AdditionalObjects;
+            if(objects==null || objects.Count==0 || objects.Count>80)throw new InvalidDataException();
+            var paths=new string[objects.Count];
+            for(int i=0;i<objects.Count;i++) {
+                var file=objects[i] as CoreWebView2File;
+                if(file==null || String.IsNullOrEmpty(file.Path) ||
+                   !System.Text.RegularExpressions.Regex.IsMatch(file.Path,@"\A[A-Za-z]:[\\/][^:*?<>|\x00-\x1f""]+\z"))
+                    throw new InvalidDataException();
+                paths[i]=file.Path;
+            }
+            AddFiles(scope,paths);
+        }catch {
+            view.CoreWebView2.PostWebMessageAsJson("{\"type\":\"material_error\",\"scope\":\""+scope+
+                "\",\"message\":\"无法获取本机文件。请从资源管理器拖入，或点击添加文件。\"}");
+        }
     }
     void Incoming(object sender,CoreWebView2WebMessageReceivedEventArgs e) {
         if(closing || e.Source!="about:blank")return;
         try {
             string text=e.TryGetWebMessageAsString();
             if(text.StartsWith("!"))return; // Reserved for native picker input only.
+            if(text.StartsWith("drop|")){Dropped(text.Substring(5),e);return;}
+            if(text.StartsWith("paths|")){
+                var arr=text.Split('|');
+                if(arr.Length==3 && arr[2].Length<=70000 &&
+                   System.Text.RegularExpressions.Regex.IsMatch(arr[1],@"\A[a-f0-9]{24}\z"))
+                    BeginInvoke((Action)(()=>ReadPath(arr[1],arr[2])));
+                return;
+            }
             if(text.StartsWith("pick|")){
                 var args=text.Split('|');
                 if(args.Length==3 && (args[1]=="files" || args[1]=="folder") &&

@@ -1,0 +1,3 @@
+-r requirements.txt
+# Generates synthetic presentation fixtures for the offline suite.
+python-pptx==1.0.2
